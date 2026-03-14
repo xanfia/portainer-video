@@ -1,0 +1,220 @@
+x-base: &base
+  env_file:
+    - stack.env
+  restart: "no"
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-watchtower: &watchtower
+  <<: *base
+  labels:
+    com.centurylinklabs.watchtower.enable: "true"
+
+x-net-bridge: &net_bridge
+  network_mode: bridge
+
+x-net-host: &net_host
+  network_mode: host
+
+x-linuxserver-env: &linuxserver_env
+  PGID: "1001"
+
+# -----------------------------
+# Healthcheck templates
+# -----------------------------
+x-healthcheck-default: &hc_default
+  interval: 30s
+  timeout: 10s
+  retries: 3
+
+x-aceproxy: &aceproxy
+  <<: [*watchtower, *net_bridge]
+  image: ghcr.io/martinbjeldbak/acestream-http-proxy:latest
+  environment:
+    ALLOW_REMOTE_ACCESS: "yes"
+    HTTP_PORT: "6878"
+    EXTRA_FLAGS: "--use-internal-buffering 1 --live-cache-size 62914560"
+  healthcheck:
+    <<: *hc_default
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:6878/webui/api/service?method=get_version"]
+
+services:
+  tvheadend:
+    <<: [*watchtower, *net_host]
+    image: ghcr.io/linuxserver/tvheadend:latest
+    container_name: tvheadend
+    environment:
+      <<: *linuxserver_env
+      PUID: "1015"
+      RUN_OPTS: "--satip_xml http://10.26.6.7:9981/satip_server/desc.xml"
+    volumes:
+      - /volume1/Docker/tvheadend:/config
+      - /volume1/Docker/recordings:/recordings
+      - /volume1/Automation/elPlanScrapper:/mnt/scrapper
+    healthcheck:
+      <<: *hc_default
+      start_period: 40s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9981/"]
+    # Con network_mode: host, "ports:" se ignora; se elimina para evitar confusiones.
+    #devices:
+    #  - /dev/dri:/dev/dri
+    #  - /dev/dvb:/dev/dvb
+
+  sonarr:
+    <<: [*watchtower, *net_bridge]
+    image: ghcr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    environment:
+      <<: *linuxserver_env
+      PUID: "1020"
+    volumes:
+      - /volume1/Docker/sonarr:/config
+      - /volume2/Media/TvShows:/tv
+      - /volume1/Downloads/Transmission/complete:/downloads/complete
+    ports:
+      - "8989:8989"
+    healthcheck:
+      <<: *hc_default
+      start_period: 40s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8989/ping"]
+
+  radarr:
+    <<: [*watchtower, *net_bridge]
+    image: ghcr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      <<: *linuxserver_env
+      PUID: "1020"
+    volumes:
+      - /volume1/Docker/radarr:/config
+      - /volume2/Media/Movies:/movies
+      - /volume1/Downloads/Transmission/complete:/downloads/complete
+    ports:
+      - "7878:7878"
+    healthcheck:
+      <<: *hc_default
+      start_period: 40s
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7878/ping"]
+
+  emby:
+    <<: [*watchtower, *net_bridge]
+    image: emby/embyserver:4.9.3.0
+    container_name: embyserver
+    environment:
+      UID: "1002"
+      GID: "1001"
+      GIDLIST: "1001,0"
+    volumes:
+      - /volume1/Docker/emby:/config
+      - /volume2/Media/TvShows:/mnt/tvshows
+      - /volume2/Media/Movies:/mnt/movies
+      - /volume1/Docker/embybackup:/mnt/backup
+      - /volume2/Media/Intros:/mnt/intros
+    ports:
+      - "8096:8096"
+      - "8920:8920"
+    devices:
+      - /dev/dri:/dev/dri
+    healthcheck:
+      <<: *hc_default
+      start_period: 40s
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8096/emby/System/Ping"]
+
+  webgrabplus:
+    <<: *base
+    image: ghcr.io/linuxserver/webgrabplus:latest
+    container_name: webgrabplus
+    hostname: webgrabplus
+    environment:
+      <<: *linuxserver_env
+      PUID: "1017"
+    volumes:
+      - /volume1/Docker/webgrabplus:/config
+      - /volume1/Docker/tvheadend/data:/data
+    networks:
+      wgnet:
+        mac_address: "a4:1c:e7:88:07:c3"
+    healthcheck:
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      test: ["CMD-SHELL", "test -f /config/WebGrab++.config.xml || exit 1"]
+
+  recyclarr:
+    <<: [*watchtower, *net_bridge]
+    image: ghcr.io/recyclarr/recyclarr:latest
+    container_name: recyclarr
+    user: "1012:1001"
+    environment:
+      RECYCLARR_CREATE_CONFIG: "true"
+    volumes:
+      - /volume1/Docker/recyclarr:/config
+    healthcheck:
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      test: ["CMD", "recyclarr", "--version"]
+
+  ace-proxy00:
+    <<: *aceproxy
+    container_name: ace-proxy00
+    ports:
+      - "6878:6878/tcp"
+      - "6878:6878/udp"
+
+  ace-proxy01:
+    <<: *aceproxy
+    container_name: ace-proxy01
+    ports:
+      - "6879:6878/tcp"
+      - "6879:6878/udp"
+
+  ace-proxy02:
+    <<: *aceproxy
+    container_name: ace-proxy02
+    ports:
+      - "6880:6878/tcp"
+      - "6880:6878/udp"
+
+  ace-proxy03:
+    <<: *aceproxy
+    container_name: ace-proxy03
+    ports:
+      - "6881:6878/tcp"
+      - "6881:6878/udp"
+
+  # 1 watchdog en lugar de 4 (menos contenedores, menos duplicación, menos "puntos de fallo")
+  ace-watchdog:
+    <<: [*base, *net_bridge]
+    image: docker:cli
+    container_name: ace-watchdog
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    depends_on:
+      ace-proxy00:
+        condition: service_healthy
+      ace-proxy01:
+        condition: service_healthy
+      ace-proxy02:
+        condition: service_healthy
+      ace-proxy03:
+        condition: service_healthy
+    entrypoint: >
+      sh -c 'set -eu;
+        echo "0 3 * * * docker restart ace-proxy00 ace-proxy01 ace-proxy02 ace-proxy03 >/proc/1/fd/1 2>/proc/1/fd/2" > /etc/crontabs/root;
+        crond -f -l 8 -L /dev/stdout'
+    healthcheck:
+      <<: *hc_default
+      test: ["CMD-SHELL", "ps | grep -v grep | grep crond || exit 1"]
+
+networks:
+  wgnet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.100.0.0/16
